@@ -55,11 +55,46 @@ jobs:
           # PAGES_DOMAIN（变量）：绑定域名，如 www.example.com；不填则自动推断 https://<用户名>.github.io/<仓库名>
           # SITE_NAME（变量）：网站名称，全站顶部品牌/标题/SEO 统一使用；不填则用包内配置
           # NAV_URL（变量）：导航栏 URL 变量，如 https://www.example.com；不填则自动跟随绑定域名
+          # SITE_DESC（变量）：网站描述（页头副标题 + meta/OG description）；不填则用包内配置
+          # STATIC_PAGE_SIZE（变量）：静态首页每页篇数，默认 100（分页加载，避免首页过大卡死）
+          # ---- SEO 优化变量（均可选，不填用包内配置）----
+          # SEO_KEYWORDS / SEO_AUTHOR / SEO_EXTRA_HEAD（统计/验证代码）
+          # SEO_GOOGLE_VERIFY / SEO_BAIDU_VERIFY / SEO_BING_VERIFY（站长验证码）
+          # SEO_SITEMAP / SEO_ROBOTS / SEO_ROBOTS_ALLOW / SEO_GEO / SEO_JSONLD（0 或 1）
+          # ---- 广告变量（填 HTML 代码即启用对应广告位）----
+          # AD_HOME_TOP / AD_HOME_BOTTOM / AD_ARTICLE_TOP / AD_ARTICLE_BOTTOM
+          # ---- 源变量（一行一个源名称或源 ID）----
+          # PAGES_SOURCES（源白名单，行首加 - 表示隐藏）/ PAGES_HIDE_SOURCES（隐藏源）
+          # ---- Tag 设置变量 ----
+          # TAG_EXCLUDE（排除的 tag，一行一个）/ TAG_INNERLINK(0/1) / TAG_INNERLINK_TAGS / TAG_ALIASES
           # PAGES_JSON_URL（密钥）：远程 JSON 数据源/CDN 数据包地址，配置后定时自动拉新文章；
           #                        不填则直接用 app.zip 内自带的文章数据
           PAGES_DOMAIN: ${{ vars.PAGES_DOMAIN }}
           SITE_NAME: ${{ vars.SITE_NAME }}
           NAV_URL: ${{ vars.NAV_URL }}
+          SITE_DESC: ${{ vars.SITE_DESC }}
+          STATIC_PAGE_SIZE: ${{ vars.STATIC_PAGE_SIZE }}
+          SEO_KEYWORDS: ${{ vars.SEO_KEYWORDS }}
+          SEO_AUTHOR: ${{ vars.SEO_AUTHOR }}
+          SEO_EXTRA_HEAD: ${{ vars.SEO_EXTRA_HEAD }}
+          SEO_GOOGLE_VERIFY: ${{ vars.SEO_GOOGLE_VERIFY }}
+          SEO_BAIDU_VERIFY: ${{ vars.SEO_BAIDU_VERIFY }}
+          SEO_BING_VERIFY: ${{ vars.SEO_BING_VERIFY }}
+          SEO_SITEMAP: ${{ vars.SEO_SITEMAP }}
+          SEO_ROBOTS: ${{ vars.SEO_ROBOTS }}
+          SEO_ROBOTS_ALLOW: ${{ vars.SEO_ROBOTS_ALLOW }}
+          SEO_GEO: ${{ vars.SEO_GEO }}
+          SEO_JSONLD: ${{ vars.SEO_JSONLD }}
+          AD_HOME_TOP: ${{ vars.AD_HOME_TOP }}
+          AD_HOME_BOTTOM: ${{ vars.AD_HOME_BOTTOM }}
+          AD_ARTICLE_TOP: ${{ vars.AD_ARTICLE_TOP }}
+          AD_ARTICLE_BOTTOM: ${{ vars.AD_ARTICLE_BOTTOM }}
+          PAGES_SOURCES: ${{ vars.PAGES_SOURCES }}
+          PAGES_HIDE_SOURCES: ${{ vars.PAGES_HIDE_SOURCES }}
+          TAG_EXCLUDE: ${{ vars.TAG_EXCLUDE }}
+          TAG_INNERLINK: ${{ vars.TAG_INNERLINK }}
+          TAG_INNERLINK_TAGS: ${{ vars.TAG_INNERLINK_TAGS }}
+          TAG_ALIASES: ${{ vars.TAG_ALIASES }}
           PAGES_JSON_URL: ${{ secrets.PAGES_JSON_URL }}
           PAGES_JSON_HEADERS: ${{ secrets.PAGES_JSON_HEADERS }}
           PAGES_JSON_MAX_MB: ${{ vars.PAGES_JSON_MAX_MB }}
