@@ -1,0 +1,79 @@
+name: 一键部署 Longreads 到 GitHub Pages
+
+# 仓库只需要 2 个文件：
+#   1) app.zip                         （程序 + 精简依赖 + 文章数据，放仓库根目录）
+#   2) .github/workflows/deploy.yml    （本文件，放 workflows 目录）
+# 上传后 Actions 自动解压、构建静态站并部署到 GitHub Pages。
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * *'   # 每天 UTC 02:00（北京时间 10:00）自动重建
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 安装 Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 解压 app.zip
+        run: |
+          test -f app.zip || { echo "❌ 缺少 app.zip，请把程序压缩包放到仓库根目录"; exit 1; }
+          unzip -q app.zip
+          echo "✓ 解压完成"
+
+      - name: 离线安装依赖（用包内 deps/wheels，无需联网、无需 torch）
+        run: |
+          python -m pip install --no-index --find-links=deps/wheels -r requirements-pages.txt
+          echo "✓ 依赖安装完成"
+
+      - name: 构建静态站点到 site/
+        env:
+          # 均为可选项，在仓库 Settings → Secrets and variables → Actions 配置：
+          # PAGES_DOMAIN（变量）：绑定域名，如 www.example.com；不填则用默认 *.github.io
+          # PAGES_JSON_URL（密钥）：远程 JSON 数据源/CDN 数据包地址，配置后定时自动拉新文章；
+          #                        不填则直接用 app.zip 内自带的文章数据
+          PAGES_DOMAIN: ${{ vars.PAGES_DOMAIN }}
+          PAGES_JSON_URL: ${{ secrets.PAGES_JSON_URL }}
+          PAGES_JSON_HEADERS: ${{ secrets.PAGES_JSON_HEADERS }}
+          PAGES_JSON_MAX_MB: ${{ vars.PAGES_JSON_MAX_MB }}
+          PAGES_RESTORE_META: ${{ vars.PAGES_RESTORE_META }}
+        run: |
+          python build_pages.py
+
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传静态站点产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
