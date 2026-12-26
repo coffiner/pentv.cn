@@ -57,6 +57,10 @@ jobs:
           # NAV_URL（变量）：导航栏 URL 变量，如 https://www.example.com；不填则自动跟随绑定域名
           # SITE_DESC（变量）：网站描述（页头副标题 + meta/OG description）；不填则用包内配置
           # STATIC_PAGE_SIZE（变量）：静态首页每页篇数，默认 100（分页加载，避免首页过大卡死）
+          # NAV_ITEMS（变量）：导航栏目，每行「名称=链接」，末尾 |blank 新窗口，如 首页=/、AI=/tag/AI.html
+          # NAV_TAGS（变量）：导航栏自动生成 tag 链接，每行「Tag名」或「显示名=Tag名」
+          # NAV_AUTO_TAG_COUNT（变量）：导航栏自动取文章数最多的前 N 个 tag 生成链接（0=不自动）
+          # STATIC_BILINGUAL（变量）：静态文章页双语对照开关 1/0，默认 1（开启）
           # ---- SEO 优化变量（均可选，不填用包内配置）----
           # SEO_KEYWORDS / SEO_AUTHOR / SEO_EXTRA_HEAD（统计/验证代码）
           # SEO_GOOGLE_VERIFY / SEO_BAIDU_VERIFY / SEO_BING_VERIFY（站长验证码）
@@ -74,6 +78,10 @@ jobs:
           NAV_URL: ${{ vars.NAV_URL }}
           SITE_DESC: ${{ vars.SITE_DESC }}
           STATIC_PAGE_SIZE: ${{ vars.STATIC_PAGE_SIZE }}
+          NAV_ITEMS: ${{ vars.NAV_ITEMS }}
+          NAV_TAGS: ${{ vars.NAV_TAGS }}
+          NAV_AUTO_TAG_COUNT: ${{ vars.NAV_AUTO_TAG_COUNT }}
+          STATIC_BILINGUAL: ${{ vars.STATIC_BILINGUAL }}
           SEO_KEYWORDS: ${{ vars.SEO_KEYWORDS }}
           SEO_AUTHOR: ${{ vars.SEO_AUTHOR }}
           SEO_EXTRA_HEAD: ${{ vars.SEO_EXTRA_HEAD }}
