@@ -1,9 +1,10 @@
 name: 一键部署 Longreads 到 GitHub Pages
 
 # 仓库只需要 2 个文件：
-#   1) app.zip                         （程序 + 精简依赖 + 文章数据，放仓库根目录）
+#   1) app-v2.zip（或 app-v3.zip 等带版本号的包；也兼容 app.zip）放仓库根目录
 #   2) .github/workflows/deploy.yml    （本文件，放 workflows 目录）
-# 上传后 Actions 自动解压、构建静态站并部署到 GitHub Pages。
+# 上传后 Actions 自动选取版本号最大的压缩包，解压、构建静态站并部署到 GitHub Pages。
+# 以后更新只需上传更高版本号的包（如 app-v3.zip），无需修改本文件。
 on:
   push:
     branches: [main, master]
@@ -34,10 +35,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 解压 app.zip
+      - name: 解压程序包（自动选取最高版本号）
         run: |
-          test -f app.zip || { echo "❌ 缺少 app.zip，请把程序压缩包放到仓库根目录"; exit 1; }
-          unzip -q app.zip
+          # 匹配 app-v*.zip 与 app.zip，按版本号自然排序取最新（v10 > v9 > v2 > v1 > app.zip）
+          PKG=$(ls -1 app*.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          test -n "$PKG" || { echo "❌ 未找到程序压缩包（app-v*.zip 或 app.zip），请上传到仓库根目录"; exit 1; }
+          echo "✓ 使用程序包: $PKG"
+          unzip -q "$PKG"
           echo "✓ 解压完成"
 
       - name: 离线安装依赖（用包内 deps/wheels，无需联网、无需 torch）
