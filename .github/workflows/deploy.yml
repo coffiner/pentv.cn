@@ -49,6 +49,15 @@ jobs:
           python -m pip install --no-index --find-links=deps/wheels -r requirements-pages.txt
           echo "✓ 依赖安装完成"
 
+      - name: 恢复已采集源文章缓存（累积历史文章）
+        if: vars.PAGES_FEEDS != ''
+        uses: actions/cache@v4
+        with:
+          path: data/feed_articles.json
+          key: pages-feeds-${{ runner.os }}-${{ hashFiles('app*.zip') }}
+          restore-keys: |
+            pages-feeds-${{ runner.os }}-
+
       - name: 构建静态站点到 site/
         env:
           # 均为可选项，在仓库 Settings → Secrets and variables → Actions 配置：
@@ -61,6 +70,9 @@ jobs:
           # NAV_TAGS（变量）：导航栏自动生成 tag 链接，每行「Tag名」或「显示名=Tag名」
           # NAV_AUTO_TAG_COUNT（变量）：导航栏自动取文章数最多的前 N 个 tag 生成链接（0=不自动）
           # STATIC_BILINGUAL（变量）：静态文章页双语对照开关 1/0，默认 1（开启）
+          # ARTICLE_DIR（变量）：文章独立页路径前缀（文字链接变量），默认 article；
+          #                     设为 zixun 则导出 zixun/xxx.html，设为 news/tech 则 news/tech/xxx.html
+          # RELATED_COUNT（变量）：文章页相关阅读篇数，默认 5（0=关闭，最大 20）
           # ---- SEO 优化变量（均可选，不填用包内配置）----
           # SEO_KEYWORDS / SEO_AUTHOR / SEO_EXTRA_HEAD（统计/验证代码）
           # SEO_GOOGLE_VERIFY / SEO_BAIDU_VERIFY / SEO_BING_VERIFY（站长验证码）
@@ -69,10 +81,21 @@ jobs:
           # AD_HOME_TOP / AD_HOME_BOTTOM / AD_ARTICLE_TOP / AD_ARTICLE_BOTTOM
           # ---- 源变量（一行一个源名称或源 ID）----
           # PAGES_SOURCES（源白名单，行首加 - 表示隐藏）/ PAGES_HIDE_SOURCES（隐藏源）
+          # ---- 自定义采集源变量（一行一个 RSS/Atom 源地址，构建时自动采集生成静态文章）----
+          # PAGES_FEEDS：每行一个订阅地址，或「源名称=订阅地址」；也支持填网页地址自动发现订阅。
+          #              例：https://www.ign.com/rss/articles/feed
+          #                  机核=https://www.gcores.com/rss
+          # PAGES_FEEDS_TIMEOUT：单源抓取超时秒数（默认 45）
+          # PAGES_FEEDS_RESET：设为 1 清空缓存的采集文章后重新采集（默认 0，累积）
           # ---- Tag 设置变量 ----
           # TAG_EXCLUDE（排除的 tag，一行一个）/ TAG_INNERLINK(0/1) / TAG_INNERLINK_TAGS / TAG_ALIASES
-          # PAGES_JSON_URL（密钥）：远程 JSON 数据源/CDN 数据包地址，配置后定时自动拉新文章；
-          #                        不填则直接用 app.zip 内自带的文章数据
+          # ---- 多 CDN JSON 数据源变量（均可选，可同时使用；不填则用 app.zip 内自带文章数据）----
+          # PAGES_JSON_URLS（变量/密钥）：多个 CDN JSON 文件地址，每行一个（也支持逗号分隔）；
+          #                              每个地址可为 articles.json 或分片 manifest.json，
+          #                              行尾可加 |{"Referer":"..."} 单独指定该地址请求头；
+          #                              单个地址失败自动跳过，按文章 ID 去重/覆盖。
+          # PAGES_JSON_URL（密钥）：兼容旧的单地址变量，与 PAGES_JSON_URLS 可同时配置。
+          # PAGES_JSON_HEADERS：全局自定义请求头（JSON 字符串）。
           PAGES_DOMAIN: ${{ vars.PAGES_DOMAIN }}
           SITE_NAME: ${{ vars.SITE_NAME }}
           NAV_URL: ${{ vars.NAV_URL }}
@@ -82,6 +105,8 @@ jobs:
           NAV_TAGS: ${{ vars.NAV_TAGS }}
           NAV_AUTO_TAG_COUNT: ${{ vars.NAV_AUTO_TAG_COUNT }}
           STATIC_BILINGUAL: ${{ vars.STATIC_BILINGUAL }}
+          ARTICLE_DIR: ${{ vars.ARTICLE_DIR }}
+          RELATED_COUNT: ${{ vars.RELATED_COUNT }}
           SEO_KEYWORDS: ${{ vars.SEO_KEYWORDS }}
           SEO_AUTHOR: ${{ vars.SEO_AUTHOR }}
           SEO_EXTRA_HEAD: ${{ vars.SEO_EXTRA_HEAD }}
@@ -99,12 +124,16 @@ jobs:
           AD_ARTICLE_BOTTOM: ${{ vars.AD_ARTICLE_BOTTOM }}
           PAGES_SOURCES: ${{ vars.PAGES_SOURCES }}
           PAGES_HIDE_SOURCES: ${{ vars.PAGES_HIDE_SOURCES }}
+          PAGES_FEEDS: ${{ vars.PAGES_FEEDS }}
+          PAGES_FEEDS_TIMEOUT: ${{ vars.PAGES_FEEDS_TIMEOUT }}
+          PAGES_FEEDS_RESET: ${{ vars.PAGES_FEEDS_RESET }}
           TAG_EXCLUDE: ${{ vars.TAG_EXCLUDE }}
           TAG_INNERLINK: ${{ vars.TAG_INNERLINK }}
           TAG_INNERLINK_TAGS: ${{ vars.TAG_INNERLINK_TAGS }}
           TAG_ALIASES: ${{ vars.TAG_ALIASES }}
-          PAGES_JSON_URL: ${{ secrets.PAGES_JSON_URL }}
-          PAGES_JSON_HEADERS: ${{ secrets.PAGES_JSON_HEADERS }}
+          PAGES_JSON_URLS: ${{ secrets.PAGES_JSON_URLS || vars.PAGES_JSON_URLS }}
+          PAGES_JSON_URL: ${{ secrets.PAGES_JSON_URL || vars.PAGES_JSON_URL }}
+          PAGES_JSON_HEADERS: ${{ secrets.PAGES_JSON_HEADERS || vars.PAGES_JSON_HEADERS }}
           PAGES_JSON_MAX_MB: ${{ vars.PAGES_JSON_MAX_MB }}
           PAGES_RESTORE_META: ${{ vars.PAGES_RESTORE_META }}
         run: |
