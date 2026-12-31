@@ -7,6 +7,7 @@ name: 一键部署 Longreads（引导器 · 只解密解压）
 # 所有构建、部署与清理动作全部由加密包内的 build.yml（原生 workflow）执行，
 # 引导器不含任何构建逻辑、站点变量映射或重复执行代码。
 # 密码仅经环境变量进入内存，不进命令行、脚本、日志与异常堆栈。
+# 兼容 ZipCrypto / AES-256 / WinRAR 加密文件名 / 中文密码编码 / 套娃加密包，失败时脱敏提示加密类型。
 on:
   push:
     branches: [main, master]
@@ -50,11 +51,10 @@ jobs:
           out = os.path.join(dest, "_unpacked")
           wf_src = os.path.join(out, ".github", "workflows", "build.yml")
           wf_dst = os.path.join(dest, ".github", "workflows", "build.yml")
-          pwd = os.environ.get("APP_ZIP_PASSWORD") or os.environ.get("PAGES_ZIP_PASSWORD")
-          pwd_b = pwd.encode("utf-8") if pwd else None
-          hint = ("❌ 程序包解压失败：ZIP 密码错误、未设置或压缩包损坏（请在 Settings → Secrets and variables "
-                  "→ Actions 设置 APP_ZIP_PASSWORD；密码不会显示在日志中）")
+          raw_pwd = (os.environ.get("APP_ZIP_PASSWORD")
+                     or os.environ.get("PAGES_ZIP_PASSWORD") or "")
           limit = 5 * 1024 * 1024 * 1024
+          DEVNULL = subprocess.DEVNULL
 
 
           def pick_pkg():
@@ -69,14 +69,88 @@ jobs:
               return max(cands, key=key) if cands else None
 
 
-          def safe_copy(z, info, target):
+          def pwd_variants():
+              """同一密码按常见编码生成候选，兼容 WinRAR/7z 中文密码与粘贴带空白的情况。"""
+              res, seen = [], set()
+              for s in (raw_pwd, raw_pwd.strip(), raw_pwd.rstrip("\r\n")):
+                  if not s or s in seen:
+                      continue
+                  seen.add(s)
+                  for enc in ("utf-8", "gbk", "cp1252"):
+                      try:
+                          b = s.encode(enc)
+                      except UnicodeEncodeError:
+                          continue
+                      if b not in res:
+                          res.append(b)
+              return res
+
+
+          def ensure_7z():
+              exe = shutil.which("7z") or shutil.which("7za")
+              if exe:
+                  return exe
+              subprocess.run(["sudo", "apt-get", "update", "-qq"],
+                             stdout=DEVNULL, stderr=DEVNULL)
+              subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "p7zip-full"],
+                             stdout=DEVNULL, stderr=DEVNULL)
+              return shutil.which("7z") or shutil.which("7za")
+
+
+          def move_tree(src, target_root):
+              """把 src 目录内容安全搬到 target_root：拒绝路径穿越/符号链接/超限。"""
+              total = 0
+              root_abs = os.path.abspath(target_root)
+              for dp, dns, fns in os.walk(src):
+                  for d in list(dns):
+                      if os.path.islink(os.path.join(dp, d)):
+                          dns.remove(d)
+                  for fn in fns:
+                      full = os.path.join(dp, fn)
+                      if os.path.islink(full):
+                          continue
+                      rel = os.path.relpath(full, src)
+                      target = os.path.abspath(os.path.join(target_root, rel))
+                      if not target.startswith(root_abs + os.sep):
+                          continue
+                      total += os.path.getsize(full)
+                      if total > limit:
+                          raise ValueError("程序包解压后超过 5GB 上限")
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      shutil.move(full, target)
+
+
+          def try_7z(pkg, target_root):
+              exe = ensure_7z()
+              if not exe:
+                  return False
+              tmp = os.path.join(dest, "_pkg_7z_tmp")
+              for s in (raw_pwd, raw_pwd.strip(), raw_pwd.rstrip("\r\n")):
+                  if not s:
+                      continue
+                  shutil.rmtree(tmp, ignore_errors=True)
+                  os.makedirs(tmp, exist_ok=True)
+                  try:
+                      p = subprocess.run([exe, "x", "-y", "-bd", "-p" + s, "-o" + tmp, pkg],
+                                         stdout=DEVNULL, stderr=DEVNULL)
+                      if p.returncode == 0 and os.listdir(tmp):
+                          move_tree(tmp, target_root)
+                          return True
+                  except Exception:
+                      pass
+                  finally:
+                      shutil.rmtree(tmp, ignore_errors=True)
+              return False
+
+
+          def safe_copy(z, info, target_root):
               name = info.filename.replace("\\", "/")
               if name.startswith("/") or ".." in name.split("/"):
                   return
               if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                   return
-              target = os.path.abspath(target)
-              if not target.startswith(os.path.abspath(out) + os.sep):
+              target = os.path.abspath(os.path.join(target_root, name))
+              if not target.startswith(os.path.abspath(target_root) + os.sep):
                   return
               if info.is_dir():
                   os.makedirs(target, exist_ok=True)
@@ -86,63 +160,68 @@ jobs:
                   shutil.copyfileobj(src, dst, 1024 * 1024)
 
 
-          def unpack(pkg):
-              shutil.rmtree(out, ignore_errors=True)
-              os.makedirs(out, exist_ok=True)
-              with zipfile.ZipFile(pkg) as z:
-                  encrypted = any(i.flag_bits & 0x1 for i in z.infolist())
-                  aes = any(i.flag_bits & 0x40 for i in z.infolist())
-                  if encrypted and not pwd_b:
-                      print("❌ 程序包已加密：请在 Settings → Secrets and variables → Actions 设置 APP_ZIP_PASSWORD（密码不会显示在日志中）")
-                      sys.exit(1)
-                  if aes:
-                      exe = shutil.which("7z") or shutil.which("7za")
-                      if not exe:
-                          print("❌ 程序包使用 AES 加密但环境缺少 7z；请改用 ZipCrypto 传统加密（zip -P / WinRAR 传统加密）")
-                          sys.exit(1)
-                      tmp = os.path.join(dest, "_pkg_7z_tmp")
-                      shutil.rmtree(tmp, ignore_errors=True)
-                      os.makedirs(tmp, exist_ok=True)
-                      try:
-                          p = subprocess.run([exe, "x", "-y", "-bd", "-p" + pwd, "-o" + tmp, pkg],
-                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                          if p.returncode != 0:
-                              print(hint)
-                              sys.exit(1)
-                          total = 0
-                          for dp, dns, fns in os.walk(tmp):
-                              for d in list(dns):
-                                  if os.path.islink(os.path.join(dp, d)):
-                                      dns.remove(d)
-                              for fn in fns:
-                                  full = os.path.join(dp, fn)
-                                  if os.path.islink(full):
-                                      continue
-                                  rel = os.path.relpath(full, tmp)
-                                  target = os.path.abspath(os.path.join(out, rel))
-                                  if not target.startswith(os.path.abspath(out) + os.sep):
-                                      continue
-                                  total += os.path.getsize(full)
-                                  if total > limit:
-                                      raise ValueError("程序包解压后超过 5GB 上限")
-                                  os.makedirs(os.path.dirname(target), exist_ok=True)
-                                  shutil.move(full, target)
-                      finally:
-                          shutil.rmtree(tmp, ignore_errors=True)
-                  else:
-                      if pwd_b:
-                          z.setpassword(pwd_b)
+          def try_zipfile(pkg, target_root):
+              """返回 (是否成功, 是否加密, 加密类型, 是否缺少密码)。"""
+              try:
+                  z = zipfile.ZipFile(pkg)
+              except Exception:
+                  return False, True, "未知（可能加密文件名或压缩包损坏）", not raw_pwd
+
+              with z:
+                  infos = z.infolist()
+                  encrypted = any(i.flag_bits & 0x1 for i in infos)
+                  aes = any((i.flag_bits & 0x40) or i.compress_type == 99 for i in infos)
+                  enc_type = "AES-256" if aes else ("ZipCrypto" if encrypted else "未加密")
+                  if not encrypted:
                       total = 0
-                      for info in z.infolist():
+                      for info in infos:
                           total += info.file_size
                           if total > limit:
                               raise ValueError("程序包解压后超过 5GB 上限")
                           name = info.filename.replace("\\", "/")
-                          pkg_abs = os.path.abspath(pkg)
-                          if os.path.abspath(os.path.join(out, name)) == pkg_abs:
+                          if os.path.abspath(os.path.join(target_root, name)) == os.path.abspath(pkg):
                               continue
-                          safe_copy(z, info, os.path.join(out, name))
-              return encrypted
+                          safe_copy(z, info, target_root)
+                      return True, False, enc_type, False
+                  if aes:
+                      return False, True, enc_type, not raw_pwd
+                  if not pwd_variants():
+                      return False, True, enc_type, True
+                  for b in pwd_variants():
+                      try:
+                          z.setpassword(b)
+                          total = 0
+                          for info in infos:
+                              total += info.file_size
+                              if total > limit:
+                                  raise ValueError("程序包解压后超过 5GB 上限")
+                              name = info.filename.replace("\\", "/")
+                              if os.path.abspath(os.path.join(target_root, name)) == os.path.abspath(pkg):
+                                  continue
+                              safe_copy(z, info, target_root)
+                          return True, True, enc_type, False
+                      except Exception:
+                          shutil.rmtree(target_root, ignore_errors=True)
+                          os.makedirs(target_root, exist_ok=True)
+                  return False, True, enc_type, False
+
+
+          def unpack_once(pkg, target_root):
+              ok, encrypted, enc_type, no_pwd = try_zipfile(pkg, target_root)
+              if ok:
+                  return True, enc_type
+              shutil.rmtree(target_root, ignore_errors=True)
+              os.makedirs(target_root, exist_ok=True)
+              if no_pwd:
+                  print("❌ 程序包已加密（%s）但未设置密码：请在 Settings → Secrets and variables "
+                        "→ Actions 设置 APP_ZIP_PASSWORD；密码不会显示在日志中" % enc_type, flush=True)
+                  sys.exit(1)
+              if try_7z(pkg, target_root):
+                  return True, enc_type
+              print("❌ 程序包解压失败（加密类型：%s）：ZIP 密码错误、未设置或压缩包损坏；请在 "
+                    "Settings → Secrets and variables → Actions 检查 APP_ZIP_PASSWORD；"
+                    "密码与错误详情均不会显示在日志中" % enc_type, flush=True)
+              sys.exit(1)
 
 
           try:
@@ -151,22 +230,40 @@ jobs:
                   print("❌ 未找到程序压缩包（app-v*.zip 或 app.zip），请上传到仓库根目录")
                   sys.exit(1)
               print("✓ 使用程序包: %s" % pkg, flush=True)
-              encrypted = unpack(pkg)
-              print("✓ 解压完成" + ("（已用密钥解压，日志不显示密码）" if encrypted else ""), flush=True)
+              shutil.rmtree(out, ignore_errors=True)
+              os.makedirs(out, exist_ok=True)
+              enc_type = unpack_once(os.path.abspath(pkg), out)[1]
+              print("✓ 解压完成" + ("（已用密钥解压，日志不显示密码）" if enc_type != "未加密" else ""), flush=True)
+
+              # 兼容套娃加密：若外层包里只是一个 zip，则再解一层
+              if not os.path.isfile(wf_src):
+                  inner = []
+                  for dp, _, fns in os.walk(out):
+                      for fn in fns:
+                          if fn.lower().endswith(".zip"):
+                              inner.append(os.path.join(dp, fn))
+                  if len(inner) == 1 and not any(f.endswith(".py") for f in os.listdir(out)):
+                      tmp_inner = os.path.join(dest, "_inner_pkg.zip")
+                      shutil.copyfile(inner[0], tmp_inner)
+                      shutil.rmtree(out, ignore_errors=True)
+                      os.makedirs(out, exist_ok=True)
+                      enc_type = unpack_once(tmp_inner, out)[1]
+                      os.remove(tmp_inner)
+                      print("✓ 已自动解开内层程序包", flush=True)
+
               if not os.path.isfile(wf_src):
                   print("❌ 程序包内缺少 .github/workflows/build.yml，无法执行后续构建")
                   sys.exit(1)
-              # 同步包内 build.yml 到仓库工作区（不触碰引导器 deploy.yml）
               os.makedirs(os.path.dirname(wf_dst), exist_ok=True)
               shutil.copyfile(wf_src, wf_dst)
-              # 解压产物中不留工作流文件，避免明文二次留存
               os.remove(wf_src)
               print("✓ 已同步包内 build.yml；后续构建与部署由该原生 workflow 执行", flush=True)
           except SystemExit:
               raise
           except Exception:
               # 绝不输出原始异常：错误密码可能让 BadZipFile / zlib 消息带出密码片段
-              print(hint, flush=True)
+              print("❌ 程序包解压失败：ZIP 密码错误、未设置或压缩包损坏（请在 Settings → Secrets "
+                    "and variables → Actions 设置 APP_ZIP_PASSWORD；密码不会显示在日志中）", flush=True)
               sys.exit(1)
           PY
 
