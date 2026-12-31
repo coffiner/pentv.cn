@@ -1,31 +1,42 @@
-name: 一键部署 Longreads（引导器 · 只解密解压）
+name: 一键部署 Longreads 到 GitHub Pages（引导器 · 只解密解压 + 通用上下文透传）
 
 # 仓库只需 2 个文件：
-#   1) 加密的 app-v*.zip（内含程序、依赖、文章数据与 .github/workflows/build.yml）放仓库根目录
-#   2) .github/workflows/deploy.yml（本文件，引导器；只解密解压，一次放置后无需再改）
-# 本引导器只负责：选包 → 用 Secrets 解密解压 → 上传解压产物 → 同步包内 build.yml 并触发它；
-# 所有构建、部署与清理动作全部由加密包内的 build.yml（原生 workflow）执行，
-# 引导器不含任何构建逻辑、站点变量映射或重复执行代码。
+#   1) 加密的 app-v*.zip（内含程序、依赖、文章数据、.github/workflows/build.yml 与全部 env 映射）
+#   2) .github/workflows/deploy.yml（本文件，引导器；一次放置后永远不用再改）
+# 无需 PAT、无需 workflows 权限、不向仓库提交任何工作流文件、不含任何站点变量清单：
+#   unpack 阶段只解密解压并上传产物，再以 workflow_dispatch 触发本文件的 build 阶段；
+#   build 阶段仅透传 toJSON(vars)/toJSON(secrets) 两个通用上下文，
+#   按加密包内 build.yml 的步骤与 env 展开执行，明文不落仓库。
 # 密码仅经环境变量进入内存，不进命令行、脚本、日志与异常堆栈。
-# 兼容 ZipCrypto / AES-256 / WinRAR 加密文件名 / 中文密码编码 / 套娃加密包，失败时脱敏提示加密类型。
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: '内部阶段：留空=解压引导，build=按包内 build.yml 构建'
+        required: false
+        default: ''
+      run_id:
+        description: '解压阶段的 Run ID（内部使用）'
+        required: false
+        default: ''
   schedule:
     - cron: '0 2 * * *'   # 每天 UTC 02:00（北京时间 10:00）自动重建
 
 permissions:
-  contents: write
+  contents: read
   actions: write
+  pages: write
+  id-token: write
 
 concurrency:
-  group: pages
+  group: pages-unpack
   cancel-in-progress: false
 
 jobs:
   unpack:
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[sync build]') }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'build' }}
     runs-on: ubuntu-latest
     steps:
       - name: 拉取仓库
@@ -50,7 +61,6 @@ jobs:
           dest = os.getcwd()
           out = os.path.join(dest, "_unpacked")
           wf_src = os.path.join(out, ".github", "workflows", "build.yml")
-          wf_dst = os.path.join(dest, ".github", "workflows", "build.yml")
           raw_pwd = (os.environ.get("APP_ZIP_PASSWORD")
                      or os.environ.get("PAGES_ZIP_PASSWORD") or "")
           limit = 5 * 1024 * 1024 * 1024
@@ -254,10 +264,7 @@ jobs:
               if not os.path.isfile(wf_src):
                   print("❌ 程序包内缺少 .github/workflows/build.yml，无法执行后续构建")
                   sys.exit(1)
-              os.makedirs(os.path.dirname(wf_dst), exist_ok=True)
-              shutil.copyfile(wf_src, wf_dst)
-              os.remove(wf_src)
-              print("✓ 已同步包内 build.yml；后续构建与部署由该原生 workflow 执行", flush=True)
+              print("✓ 包内 build.yml 随解压产物上传，由 build 阶段加载执行", flush=True)
           except SystemExit:
               raise
           except Exception:
@@ -267,28 +274,189 @@ jobs:
               sys.exit(1)
           PY
 
-      - name: 上传解压产物（供包内 build.yml 使用）
+      - name: 上传解压产物（供 build 阶段使用）
         uses: actions/upload-artifact@v4
         with:
           name: pkg-unpacked
           path: _unpacked
           retention-days: 1
 
-      - name: 同步包内 build.yml 并触发后续构建
+      - name: 触发 build 阶段（按加密包内 build.yml 执行）
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f .github/workflows/build.yml
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: sync build.yml from encrypted package [sync build]"
-            git push origin "HEAD:${{ github.ref_name }}"
-          fi
-          # 等待新提交的 build.yml 被 API 识别，再触发原生 workflow
-          for i in 1 2 3 4 5 6 7 8 9 10; do
-            if gh workflow list --json path | grep -q 'workflows/build.yml'; then break; fi
-            sleep 2
-          done
-          gh workflow run build.yml --ref "${{ github.ref_name }}"
-          echo "✓ 已触发包内 build.yml 执行后续构建与部署"
+          gh workflow run deploy.yml --ref "${{ github.ref_name }}" \
+            -f mode=build -f run_id="${{ github.run_id }}"
+          echo "✓ 已触发 build 阶段（run_id=${{ github.run_id }}）"
+
+  build:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'build' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: 拉取仓库（仅引导器，不含明文构建流程与站点变量清单）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 安装 Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 下载解密后的程序包产物
+        uses: actions/download-artifact@v4
+        with:
+          name: pkg-unpacked
+          path: _unpacked
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: 恢复已采集源文章缓存（累积历史文章）
+        uses: actions/cache@v4
+        with:
+          path: data/feed_articles.json
+          key: pages-feeds-${{ runner.os }}-${{ hashFiles('app*.zip') }}
+          restore-keys: |
+            pages-feeds-${{ runner.os }}-
+
+      - name: 还原程序包并按包内 build.yml 执行构建
+        env:
+          PAGES_VARS_JSON: ${{ toJSON(vars) }}
+          PAGES_SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          python - <<'PY'
+          import json, os, re, shutil, subprocess, sys
+
+          dest = os.getcwd()
+          unpacked = os.path.join(dest, "_unpacked")
+          wf_src = os.path.join(unpacked, ".github", "workflows", "build.yml")
+          if not os.path.isfile(wf_src):
+              print("❌ 解密产物中缺少 .github/workflows/build.yml，无法执行构建")
+              sys.exit(1)
+          with open(wf_src, "rb") as f:
+              wf_bytes = f.read()
+          os.remove(wf_src)
+
+          # 还原程序包到工作区（不覆盖 .git 与引导器 deploy.yml）
+          root_abs = os.path.abspath(dest)
+          self_wf = os.path.abspath(os.path.join(dest, ".github", "workflows", "deploy.yml"))
+          for dp, dns, fns in os.walk(unpacked):
+              for d in list(dns):
+                  if os.path.islink(os.path.join(dp, d)):
+                      dns.remove(d)
+              for fn in fns:
+                  full = os.path.join(dp, fn)
+                  if os.path.islink(full):
+                      continue
+                  target = os.path.abspath(os.path.join(dest, os.path.relpath(full, unpacked)))
+                  if not target.startswith(root_abs + os.sep) or target == self_wf:
+                      continue
+                  os.makedirs(os.path.dirname(target), exist_ok=True)
+                  shutil.copyfile(full, target)
+          shutil.rmtree(unpacked, ignore_errors=True)
+
+          # 从包内 deps/wheels 离线安装 PyYAML
+          p = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-index",
+                              "--find-links=deps/wheels", "pyyaml"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+          if p.returncode != 0:
+              print("❌ 离线安装 PyYAML 失败，无法加载包内 build.yml")
+              sys.exit(1)
+          import yaml
+
+          # 引导器仅透传通用上下文，不列举任何站点变量；具体变量映射全部来自包内 build.yml
+          def load_ctx(name):
+              try:
+                  v = json.loads(os.environ.get(name) or "{}")
+                  return v if isinstance(v, dict) else {}
+              except Exception:
+                  return {}
+
+          CTX = {
+              "vars": load_ctx("PAGES_VARS_JSON"),
+              "secrets": load_ctx("PAGES_SECRETS_JSON"),
+              "github": {
+                  "ref_name": os.environ.get("GITHUB_REF_NAME", ""),
+                  "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+                  "sha": os.environ.get("GITHUB_SHA", ""),
+                  "repository": os.environ.get("GITHUB_REPOSITORY", ""),
+              },
+              "runner": {"os": os.environ.get("RUNNER_OS", "Linux")},
+          }
+          EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+          REF = re.compile(r"^(vars|secrets|env|github|runner)\.([A-Za-z0-9_.-]+)$")
+
+
+          def lookup(expr):
+              """解析表达式中的一个引用，支持 A || B 取首个非空。"""
+              for part in expr.split("||"):
+                  m = REF.match(part.strip())
+                  if not m:
+                      continue
+                  src, key = m.group(1), m.group(2)
+                  if src in ("vars", "secrets"):
+                      val = CTX[src].get(key, "")
+                  elif src == "env":
+                      val = os.environ.get(key, "")
+                  else:
+                      val = CTX.get(src, {})
+                      for bit in key.split("."):
+                          if not isinstance(val, dict):
+                              val = ""
+                              break
+                          val = val.get(bit, "")
+                  if val not in ("", None):
+                      return str(val)
+              return ""
+
+
+          def expand(val):
+              if not isinstance(val, str):
+                  return val
+              return EXPR.sub(lambda m: lookup(m.group(1)), val)
+
+
+          doc = yaml.safe_load(wf_bytes.decode("utf-8"))
+          job = (((doc or {}).get("jobs") or {}).get("build") or {})
+          steps = job.get("steps") or []
+          if not steps:
+              print("❌ 包内 build.yml 未定义 jobs.build.steps")
+              sys.exit(1)
+
+          job_env = {str(k): expand(v) for k, v in (job.get("env") or {}).items()}
+          # 子进程不再持有全量上下文 JSON，缩小敏感数据暴露面
+          base_env = {k: v for k, v in os.environ.items()
+                      if k not in ("PAGES_VARS_JSON", "PAGES_SECRETS_JSON")}
+
+          for step in steps:
+              if not isinstance(step, dict) or "run" not in step:
+                  continue  # uses 步骤由引导器固定提供（checkout / Python / 缓存 / Pages）
+              name = step.get("name") or "未命名步骤"
+              print("▶ [包内 build.yml] %s" % name, flush=True)
+              step_env = {str(k): expand(v) for k, v in (step.get("env") or {}).items()}
+              env = dict(base_env)
+              env.update(job_env)
+              env.update(step_env)
+              r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=dest, env=env)
+              if r.returncode != 0:
+                  print("❌ 包内 build.yml 步骤失败: %s" % name, flush=True)
+                  sys.exit(r.returncode)
+          PY
+
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传静态站点产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
