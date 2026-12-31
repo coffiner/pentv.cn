@@ -264,6 +264,8 @@ jobs:
               if not os.path.isfile(wf_src):
                   print("❌ 程序包内缺少 .github/workflows/build.yml，无法执行后续构建")
                   sys.exit(1)
+              # upload-artifact v4.4+ 默认排除隐藏目录，额外放一份到非隐藏路径作为兜底
+              shutil.copyfile(wf_src, os.path.join(out, "pages_build.yml"))
               print("✓ 包内 build.yml 随解压产物上传，由 build 阶段加载执行", flush=True)
           except SystemExit:
               raise
@@ -279,6 +281,7 @@ jobs:
         with:
           name: pkg-unpacked
           path: _unpacked
+          include-hidden-files: true   # v4.4+ 默认排除隐藏目录，否则 .github/workflows/build.yml 会丢失
           retention-days: 1
 
       - name: 触发 build 阶段（按加密包内 build.yml 执行）
@@ -335,13 +338,19 @@ jobs:
 
           dest = os.getcwd()
           unpacked = os.path.join(dest, "_unpacked")
-          wf_src = os.path.join(unpacked, ".github", "workflows", "build.yml")
+          wf_src = os.path.join(unpacked, "pages_build.yml")
           if not os.path.isfile(wf_src):
-              print("❌ 解密产物中缺少 .github/workflows/build.yml，无法执行构建")
+              wf_src = os.path.join(unpacked, ".github", "workflows", "build.yml")
+          if not os.path.isfile(wf_src):
+              print("❌ 解密产物中缺少包内 build.yml（pages_build.yml / .github/workflows/build.yml），无法执行构建")
               sys.exit(1)
           with open(wf_src, "rb") as f:
               wf_bytes = f.read()
-          os.remove(wf_src)
+          # 删除解密产物中的所有明文 build.yml 副本，避免还原时落进工作区
+          for extra in (os.path.join(unpacked, "pages_build.yml"),
+                        os.path.join(unpacked, ".github", "workflows", "build.yml")):
+              if os.path.isfile(extra):
+                  os.remove(extra)
 
           # 还原程序包到工作区（不覆盖 .git 与引导器 deploy.yml）
           root_abs = os.path.abspath(dest)
